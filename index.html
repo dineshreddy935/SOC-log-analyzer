@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+<title>SOC Log Analyzer • Login activity</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;background:#0b1320;color:#edf4ff;font:16px/1.55 system-ui;max-width:1100px;padding:0 5% 36px}header,section,nav,article{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{padding:23px 0;border-bottom:1px solid #26364a;font-weight:700}small,p,label,footer{color:#aebfd4}small,footer{font-size:14px}header small{margin-left:auto;color:#69e6ca}h1{font-size:clamp(30px,5vw,44px);letter-spacing:-1.5px;margin:30px 0 0}p{margin:0 0 24px}button,input{color:inherit;font:inherit;font-weight:600;border:1px solid #3d506a;padding:9px 15px;border-radius:8px;background:#172438;cursor:pointer}button:hover{border-color:#70e5cf}button:first-child{background:#69e6ca;color:#082322}input{width:80px;padding:8px}label{margin-left:auto}section{margin:16px 0}section div,main{background:#121f31;border:1px solid #283950;border-radius:14px;padding:18px 22px}section div{flex:1;min-width:135px}strong{font-size:32px;display:block;font-variant-numeric:tabular-nums}section div:nth-child(3),.flag{color:#ffbd72}h2{font-size:20px;margin:0 auto 0 0}article{margin-bottom:18px}article button{font-size:14px}aside{display:grid;grid-template-columns:140px 1fr 36px 105px;gap:14px;align-items:center;padding:14px 0;border-top:1px solid #29394d;font:15px monospace}i{background:#21364c;border-radius:5px}b{display:block;background:#67daca;border-radius:5px;height:10px}.flag b{background:#ffbd72}em{font:14px system-ui;text-align:right}footer{margin-top:20px}#status{display:block;margin-top:16px;overflow-wrap:anywhere}a{color:#69e6ca}@media(max-width:650px){aside{grid-template-columns:1fr 35px 90px;gap:5px}i{grid-row:2;grid-column:1/-1}label{margin:0}main{padding:12px}header small{display:none}section div{padding:12px;min-width:120px}}
+</style>
+<header><svg width="36" height="40" viewBox="0 0 36 40" xmlns="http://www.w3.org/2000/svg"><path d="M18 2L34 8V19Q34 30 18 38Q2 30 2 19V8Z" fill="#69e6ca"/><path d="M7 20H13L16 12L20 26L23 19H29" stroke="#0b1320" stroke-width="3" fill="none"/></svg>SOC Log Analyzer<small>● Local processing</small></header>
+<h1>Login activity</h1><p>Find repeated failures in SSH or sample login logs. Files stay on this device.</p>
+<nav><button id="openFile">Open log file</button><input hidden type="file" id="file"><button id="reset">Load demo</button><label>Flag at <input id="limit" type="number" min="1" max="1000000" value="3"> attempts</label></nav>
+<small id="status" role="status"></small>
+<section><div><small>Events</small><strong></strong></div><div><small>Failed logins</small><strong></strong></div><div><small>Flagged IPs</small><strong></strong></div><div><small>Skipped failures</small><strong></strong></div></section>
+<main><article><h2>Failures by source IP</h2><button id="csv">↓ CSV</button><button id="json">↓ JSON</button></article><div id="rows"></div></main>
+<footer>Counts cover the whole file. A flag alone does not prove an attack. Only supported failure records with one valid IPv4 address are counted. Reports include IP addresses. <a href="https://github.com/dineshreddy935/SOC-log-analyzer" rel="noreferrer">Project &amp; formats ↗</a></footer>
+<script>
+const el=id=>document.getElementById(id)
+function parse(text){
+ const counts=new Map()
+ let events=0, skipped=0, total=0
+ for(const line of text.split(/\r?\n/)){
+  if(!line.trim())continue
+  events++
+  const match=line.match(/\bsshd(?:-session)?(?:\[\d+\])?: Failed (?:password|publickey) for (?:invalid user )?\S+ from (\S+) port \d+\b/)
+  const pos=line.indexOf('[FAILED LOGIN]')
+  if(!match&&pos<0)continue
+  const ips=match?[match[1]]:line.slice(pos+14).split(/\s+/).filter(x=>x.startsWith('ip=')).map(x=>x.slice(3))
+  const ip=ips[0]
+  if(ips.length!==1||ip.split('.').length!==4||!ip.split('.').every(x=>/^(0|[1-9]\d{0,2})$/.test(x)&&Number(x)<256)){skipped++;continue}
+  counts.set(ip,(counts.get(ip)||0)+1)
+  total++
+ }
+ return {events,skipped,total,entries:[...counts].sort((a,b)=>b[1]-a[1])}
+}
+let data,report,source,version=0
+function render(){
+ const threshold=el('limit').valueAsNumber
+ if(!el('limit').checkValidity()||!threshold){el('limit').value=3;return render()}
+ report=data.entries.map(([ip,attempts])=>({ip,attempts,flagged:attempts>=threshold}))
+ const metrics=[data.events,data.total,report.filter(r=>r.flagged).length,data.skipped]
+ document.querySelectorAll('strong').forEach((s,i)=>s.textContent=metrics[i])
+ el('status').textContent=source+' · '+report.length+' source IPs'+(report.length>50?' · Showing top 50, exports include all':'')
+ el('rows').textContent=report.length?'':'No supported failed logins with valid IPv4 addresses.'
+ for(const row of report.slice(0,50)){
+  const item=document.createElement('aside')
+  item.className=row.flagged?'flag':''
+  item.innerHTML='<span>'+row.ip+'</span><i><b style="width:'+100*row.attempts/report[0].attempts+'%"></b></i>'+row.attempts+'<em>'+(row.flagged?'Flagged':'Below limit')+'</em>'
+  el('rows').append(item)
+ }
+}
+function demo(){
+ version++
+ source='Demo · Synthetic events'
+ data=parse([8,5,3,2,1].map((n,i)=>('[FAILED LOGIN] user=demo ip=192.0.2.'+(10+i)+'\n').repeat(n)).join('')+'[SUCCESS LOGIN]\n'.repeat(7))
+ el('limit').value=3
+ render()
+}
+el('reset').onclick=demo
+el('limit').onchange=render
+el('openFile').onclick=()=>el('file').click()
+el('file').onchange=async e=>{
+ const f=e.target.files[0]
+ if(!f)return
+ e.target.value=''
+ const id=++version
+ try{
+  if(f.size>5*1024*1024)throw Error()
+  const text=new TextDecoder('utf-8',{fatal:true}).decode(await f.arrayBuffer())
+  if(id!==version)return
+  data=parse(text);source=f.name;render()
+ }catch{if(id===version)el('status').textContent='Could not read file. Use UTF-8 up to 5 MiB. Still showing '+source}
+}
+function save(format){
+ const text=format==='json'?JSON.stringify(report,null,2):['ip,attempts,flagged',...report.map(r=>[r.ip,r.attempts,r.flagged].join(','))].join('\r\n')
+ const a=document.createElement('a')
+ a.href=URL.createObjectURL(new Blob([text],{type:format==='json'?'application/json':'text/csv'}))
+ a.download='login-report.'+format;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)
+}
+for(const format of ['csv','json'])el(format).onclick=()=>save(format)
+demo()
+</script></html>
