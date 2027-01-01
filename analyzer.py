@@ -1,55 +1,57 @@
-
+from argparse import ArgumentParser
 from collections import Counter
+from ipaddress import IPv4Address
 from pathlib import Path
-import re
 
 LOG_FILE = Path(__file__).with_name("sample_logs.txt")
 
-FAILED_LOGIN_PATTERN = re.compile(
-    r"\[FAILED LOGIN\].*?\bip=(\d{1,3}(?:\.\d{1,3}){3})"
-)
+
+def summarize(lines):
+    counts = Counter()
+    events = skipped = 0
+    for line in lines:
+        if not line.strip():
+            continue
+        events += 1
+        _, marker, fields = line.partition("[FAILED LOGIN]")
+        if not marker:
+            continue
+        ips = [s[3:] for s in fields.split() if s.startswith("ip=")]
+        if len(ips) != 1:
+            skipped += 1
+            continue
+        try:
+            address = IPv4Address(ips[0])
+        except ValueError:
+            skipped += 1
+            continue
+        counts[str(address)] += 1
+    return events, counts, skipped
 
 
-def analyze_logs():
-    if not LOG_FILE.exists():
-        print("Error: sample_logs.txt was not found.")
-        return
-
-    failed_logins = Counter()
-    total_events = 0
-
-    with LOG_FILE.open("r", encoding="utf-8") as file:
-        for line in file:
-            line = line.strip()
-
-            if not line:
-                continue
-
-            total_events += 1
-            match = FAILED_LOGIN_PATTERN.search(line)
-
-            if match:
-                failed_logins[match.group(1)] += 1
-
-    print("=" * 40)
+def analyze_logs(path=LOG_FILE, threshold=3):
+    with path.open(encoding="utf-8") as stream:
+        events, counts, skipped = summarize(stream)
     print("SOC LOG ANALYZER")
-    print("=" * 40)
-    print(f"Total events: {total_events}")
-    print(f"Failed logins: {sum(failed_logins.values())}")
-
-    print("\nFailed login attempts by IP:")
-
-    if not failed_logins:
-        print("No failed login events found.")
-        return
-
-    for ip, count in failed_logins.most_common():
-        status = "SUSPICIOUS" if count >= 3 else "Below threshold"
+    print(f"Total events: {events}")
+    print(f"Failed logins: {sum(counts.values())}")
+    print(f"Skipped failures with missing, invalid or ambiguous IPv4: {skipped}")
+    for ip, count in counts.most_common():
+        status = "SUSPICIOUS" if count >= threshold else "Below threshold"
         print(f"{ip}: {count} attempts - {status}")
-
-    print("\nAnalysis complete.")
+    if not counts:
+        print("No failed logins with valid IPv4 addresses.")
     print("Repeated failures do not prove an attack.")
 
 
 if __name__ == "__main__":
-    analyze_logs()
+    parser = ArgumentParser(description="Count failed logins by IPv4 address.")
+    parser.add_argument("path", type=Path, nargs="?", default=LOG_FILE)
+    parser.add_argument("--threshold", type=int, default=3)
+    args = parser.parse_args()
+    if args.threshold < 1:
+        parser.error("threshold must be positive")
+    try:
+        analyze_logs(args.path, args.threshold)
+    except (OSError, UnicodeError) as exc:
+        parser.error(str(exc))
